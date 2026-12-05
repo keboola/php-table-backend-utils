@@ -119,6 +119,11 @@ class SnowflakeStatement implements Statement
 
         try {
             $this->retry->call(function (): void {
+                // Without bound parameters the statement goes through SQLExecDirect. The ODBC 4
+                // driver describes the result set at SQLPrepare time differently from the one it
+                // returns after SQLExecute (DESC TABLE: 16 columns vs 13), and PHP's odbc extension
+                // keeps the prepare-time description, so fields are read at shifted positions.
+                // https://github.com/snowflakedb/drivers/issues/1409
                 $this->stmt = $this->params === []
                     ? $this->executeDirect()
                     : $this->prepareAndExecute();
@@ -162,8 +167,9 @@ class SnowflakeStatement implements Statement
     }
 
     /**
-     * ODBC 4.x returns SQL_NO_DATA for DML that affects no rows; odbc_execute() then
-     * succeeds but still raises an E_WARNING, which error handlers turn into an exception.
+     * Per the ODBC spec a searched UPDATE/DELETE that affects no rows returns SQL_NO_DATA
+     * (SQLSTATE 02000). odbc_execute() then succeeds but still raises an E_WARNING, which
+     * error handlers turn into an exception; the statement itself is fine and reports 0 rows.
      *
      * @template T
      * @param callable(): T $call
