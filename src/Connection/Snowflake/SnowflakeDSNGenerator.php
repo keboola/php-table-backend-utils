@@ -96,6 +96,8 @@ class SnowflakeDSNGenerator
         $dsn = 'Driver=SnowflakeDSIIDriver;Server=' . $options['host'];
         $dsn .= ';Port=' . $port;
         $dsn .= ';Tracing=' . $tracing;
+        // Driver 4.x rewrites "_" to "-" in the host derived from the account; Private Link DNS keeps the underscore.
+        $dsn .= ';preserve_underscores_in_hostname=true';
 
         if (isset($options['privateKeyPath'])) {
             $dsn .= ';AUTHENTICATOR=SNOWFLAKE_JWT';
