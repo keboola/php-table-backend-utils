@@ -15,6 +15,7 @@ use Keboola\TableBackendUtils\Table\TableQueryBuilderInterface;
 class SnowflakeTableQueryBuilder implements TableQueryBuilderInterface
 {
     private const CANNOT_CHANGE_DEFAULT_VALUE = 'cannotChangeDefaultValue';
+    private const CANNOT_CHANGE_LENGTH = 'cannotChangeLength';
     private const CANNOT_CHANGE_SCALE = 'cannotChangeScale';
     private const CANNOT_CHANGE_TYPE = 'cannotChangeType';
     private const CANNOT_DECREASE_LENGTH = 'cannotDecreaseLength';
@@ -588,7 +589,7 @@ class SnowflakeTableQueryBuilder implements TableQueryBuilderInterface
                 $desiredPrecision,
                 $desiredScale,
             );
-        } elseif ($shouldUpdateDataType && $notSameLength && $isNewLengthBigger) {
+        } elseif ($shouldUpdateDataType && $notSameLength) {
             if ($desiredColumnDefinition->isTypeWithComplexLength()) {
                 throw new QueryBuilderException(
                     sprintf(
@@ -600,21 +601,34 @@ class SnowflakeTableQueryBuilder implements TableQueryBuilderInterface
                     self::CANNOT_INTRODUCE_COMPLEX_LENGTH,
                 );
             }
+            if (strtoupper($existingColumnDefinition->getBackendBasetype()) !== Snowflake::TYPE_VARCHAR) {
+                throw new QueryBuilderException(
+                    sprintf(
+                        'Cannot change length of column "%s" of type "%s" from "%s" to "%s"',
+                        $columnName,
+                        $existingColumnDefinition->getType(),
+                        $existingColumnDefinition->getLength(),
+                        $desiredColumnDefinition->getLength(),
+                    ),
+                    self::CANNOT_CHANGE_LENGTH,
+                );
+            }
+            if (!$isNewLengthBigger) {
+                throw new QueryBuilderException(
+                    sprintf(
+                        'Cannot decrease length of column "%s" from "%s" to "%s"',
+                        $columnName,
+                        $existingColumnDefinition->getLength(),
+                        $desiredColumnDefinition->getLength(),
+                    ),
+                    self::CANNOT_DECREASE_LENGTH,
+                );
+            }
             // increase length
             $sqlParts[] = sprintf(
                 'SET DATA TYPE %s(%s)',
                 $desiredColumnDefinition->getType(),
                 $desiredColumnDefinition->getLength(),
-            );
-        } elseif ($shouldUpdateDataType && $notSameLength) {
-            throw new QueryBuilderException(
-                sprintf(
-                    'Cannot decrease length of column "%s" from "%s" to "%s"',
-                    $columnName,
-                    $existingColumnDefinition->getLength(),
-                    $desiredColumnDefinition->getLength(),
-                ),
-                self::CANNOT_DECREASE_LENGTH,
             );
         }
 

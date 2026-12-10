@@ -426,6 +426,21 @@ SQL,
             new Snowflake('NUMBER', ['length' => '10,2', 'nullable' => true, 'default' => '']),
             'Cannot change type of column "testColumn" from "VARCHAR" to "NUMBER"',
         ];
+        yield 'increase length of timestamp_ltz' => [
+            new Snowflake('TIMESTAMP_LTZ', ['length' => '6', 'nullable' => true]),
+            new Snowflake('TIMESTAMP_LTZ', ['length' => '9', 'nullable' => true]),
+            'Cannot change length of column "testColumn" of type "TIMESTAMP_LTZ" from "6" to "9"',
+        ];
+        yield 'decrease length of timestamp_ltz' => [
+            new Snowflake('TIMESTAMP_LTZ', ['length' => '9', 'nullable' => true]),
+            new Snowflake('TIMESTAMP_LTZ', ['length' => '6', 'nullable' => true]),
+            'Cannot change length of column "testColumn" of type "TIMESTAMP_LTZ" from "9" to "6"',
+        ];
+        yield 'increase length of binary' => [
+            new Snowflake('BINARY', ['length' => '8', 'nullable' => true]),
+            new Snowflake('BINARY', ['length' => '16', 'nullable' => true]),
+            'Cannot change length of column "testColumn" of type "BINARY" from "8" to "16"',
+        ];
     }
 
     public function testGetAddColumnCommand(): void
