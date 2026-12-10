@@ -373,6 +373,12 @@ SQL,
             /** @lang Snowflake */
             'ALTER TABLE "testDb"."testTable" MODIFY COLUMN "testColumn" SET DATA TYPE NUMERIC(14, 8)',
         ];
+        yield 'increase precision of lowercase numeric column' => [
+            new Snowflake('numeric', ['length' => '12', 'nullable' => true, 'default' => '']),
+            new Snowflake('numeric', ['length' => '14', 'nullable' => true, 'default' => '']),
+            /** @lang Snowflake */
+            'ALTER TABLE "testDb"."testTable" MODIFY COLUMN "testColumn" SET DATA TYPE numeric(14, 0)',
+        ];
         yield 'set description' => [
             new Snowflake('VARCHAR', ['nullable' => true, 'description' => null]),
             new Snowflake('VARCHAR', ['nullable' => true, 'description' => 'Customer name']),
