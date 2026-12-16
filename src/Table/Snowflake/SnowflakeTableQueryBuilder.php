@@ -135,9 +135,20 @@ class SnowflakeTableQueryBuilder implements TableQueryBuilderInterface
         );
     }
 
-    public function getAddColumnCommand(string $schemaName, string $tableName, SnowflakeColumn $column): string
-    {
+    public function getAddColumnCommand(
+        string $schemaName,
+        string $tableName,
+        SnowflakeColumn $column,
+        bool $isIceberg = false,
+    ): string {
         $this->assertTableName($tableName);
+
+        if ($isIceberg) {
+            $column = SnowflakeIcebergTable::normalizeColumn($column);
+            /** @var Snowflake $normalizedDefinition */
+            $normalizedDefinition = $column->getColumnDefinition();
+            $this->assertIcebergColumnType($column->getColumnName(), $normalizedDefinition);
+        }
 
         /** @var Snowflake $columnDefinition */
         $columnDefinition = $column->getColumnDefinition();
@@ -155,7 +166,8 @@ class SnowflakeTableQueryBuilder implements TableQueryBuilderInterface
         }
 
         return sprintf(
-            'ALTER TABLE %s.%s ADD COLUMN %s',
+            'ALTER %s %s.%s ADD COLUMN %s',
+            $isIceberg ? 'ICEBERG TABLE' : 'TABLE',
             SnowflakeQuote::quoteSingleIdentifier($schemaName),
             SnowflakeQuote::quoteSingleIdentifier($tableName),
             $columnSql,
@@ -194,6 +206,7 @@ class SnowflakeTableQueryBuilder implements TableQueryBuilderInterface
         bool $validateTableName = true,
     ): string {
         $this->assertIcebergBaseLocation($baseLocation);
+        $columns = SnowflakeIcebergTable::normalizeColumns($columns);
         $this->assertIcebergColumnTypes($columns);
 
         return $this->buildCreateTableCommand(
@@ -380,7 +393,8 @@ class SnowflakeTableQueryBuilder implements TableQueryBuilderInterface
         }
 
         $this->assertIcebergBaseLocation($baseLocation);
-        $this->assertIcebergColumnTypes($definition->getColumnsDefinitions());
+        $columns = SnowflakeIcebergTable::normalizeColumns($definition->getColumnsDefinitions());
+        $this->assertIcebergColumnTypes($columns);
 
         return $this->appendDescription(
             $definition,
@@ -388,7 +402,7 @@ class SnowflakeTableQueryBuilder implements TableQueryBuilderInterface
                 'CREATE OR REPLACE ICEBERG TABLE',
                 $definition->getSchemaName(),
                 $definition->getTableName(),
-                $definition->getColumnsDefinitions(),
+                $columns,
                 $definePrimaryKeys === self::CREATE_TABLE_WITH_PRIMARY_KEYS
                     ? $definition->getPrimaryKeysNames()
                     : [],
@@ -414,10 +428,15 @@ class SnowflakeTableQueryBuilder implements TableQueryBuilderInterface
         foreach ($columns->getIterator() as $column) {
             /** @var Snowflake $columnDefinition */
             $columnDefinition = $column->getColumnDefinition();
-            $type = $columnDefinition->getType();
-            if (in_array(strtoupper($type), self::ICEBERG_UNSUPPORTED_COLUMN_TYPES, true)) {
-                throw new IcebergUnsupportedColumnTypeException($column->getColumnName(), $type);
-            }
+            $this->assertIcebergColumnType($column->getColumnName(), $columnDefinition);
+        }
+    }
+
+    private function assertIcebergColumnType(string $columnName, Snowflake $columnDefinition): void
+    {
+        $type = $columnDefinition->getType();
+        if (in_array(strtoupper($type), self::ICEBERG_UNSUPPORTED_COLUMN_TYPES, true)) {
+            throw new IcebergUnsupportedColumnTypeException($columnName, $type);
         }
     }
 
@@ -517,18 +536,35 @@ class SnowflakeTableQueryBuilder implements TableQueryBuilderInterface
         string $schemaName,
         string $tableName,
         string $columnName,
+        bool $isIceberg = false,
     ): string {
+        $existingForSql = $existingColumnDefinition;
+        $desiredForSql = $desiredColumnDefinition;
+        if ($isIceberg) {
+            $existingForSql = SnowflakeIcebergTable::normalizeColumnDefinition($existingColumnDefinition);
+            $desiredForSql = SnowflakeIcebergTable::normalizeColumnDefinition($desiredColumnDefinition);
+            $this->assertIcebergColumnType($columnName, $desiredForSql);
+        }
+
         $sql = sprintf(
-            'ALTER TABLE %s.%s MODIFY ',
+            'ALTER %s %s.%s MODIFY ',
+            $isIceberg ? 'ICEBERG TABLE' : 'TABLE',
             SnowflakeQuote::quoteSingleIdentifier($schemaName),
             SnowflakeQuote::quoteSingleIdentifier($tableName),
         );
         $sqlParts = $this->getUpdateColumnDefinitionSqlParts(
-            $existingColumnDefinition,
-            $desiredColumnDefinition,
+            $existingForSql,
+            $desiredForSql,
             $columnName,
             null,
         );
+        if ($isIceberg
+            && $sqlParts === []
+            && (array) $existingColumnDefinition !== (array) $desiredColumnDefinition
+        ) {
+            // Iceberg strings are all one unbounded VARCHAR; normalize a string-only change to it
+            $sqlParts[] = sprintf('SET DATA TYPE %s', $desiredForSql->getType());
+        }
         $partsWithColumnPrefix = array_map(function (string $part) use ($columnName) {
             return sprintf(
                 'COLUMN %s %s',
@@ -553,6 +589,7 @@ class SnowflakeTableQueryBuilder implements TableQueryBuilderInterface
         string $schemaName,
         string $tableName,
         array $columns,
+        bool $isIceberg = false,
     ): string {
         if ($columns === []) {
             throw new QueryBuilderException(
@@ -561,10 +598,27 @@ class SnowflakeTableQueryBuilder implements TableQueryBuilderInterface
             );
         }
 
+        $stringNormalizedColumns = [];
+        if ($isIceberg) {
+            $normalizedColumns = [];
+            foreach ($columns as $columnName => $column) {
+                $normalizedExisting = SnowflakeIcebergTable::normalizeColumnDefinition($column['existing']);
+                $normalizedDesired = SnowflakeIcebergTable::normalizeColumnDefinition($column['desired']);
+                $this->assertIcebergColumnType((string) $columnName, $normalizedDesired);
+                if ($normalizedExisting !== $column['existing'] || $normalizedDesired !== $column['desired']) {
+                    $stringNormalizedColumns[(string) $columnName] = true;
+                }
+                $column['existing'] = $normalizedExisting;
+                $column['desired'] = $normalizedDesired;
+                $normalizedColumns[$columnName] = $column;
+            }
+            $columns = $normalizedColumns;
+        }
+
         $sqlParts = [];
         foreach ($columns as $columnName => $column) {
             $columnName = (string) $columnName;
-            foreach ($this->getUpdateColumnDefinitionSqlParts(
+            $columnSqlParts = $this->getUpdateColumnDefinitionSqlParts(
                 $column['existing'],
                 $column['desired'],
                 $columnName,
@@ -574,7 +628,16 @@ class SnowflakeTableQueryBuilder implements TableQueryBuilderInterface
                     'dataType' => $column['updateDataType'] ?? false,
                     'description' => $column['updateDescription'] ?? false,
                 ],
-            ) as $sqlPart) {
+            );
+            if ($isIceberg
+                && $columnSqlParts === []
+                && isset($stringNormalizedColumns[$columnName])
+                && ($column['updateDataType'] ?? false)
+            ) {
+                // Iceberg strings are all one unbounded VARCHAR; normalize a string-only change to it
+                $columnSqlParts[] = sprintf('SET DATA TYPE %s', $column['desired']->getType());
+            }
+            foreach ($columnSqlParts as $sqlPart) {
                 $sqlParts[] = sprintf(
                     'COLUMN %s %s',
                     SnowflakeQuote::quoteSingleIdentifier($columnName),
@@ -591,7 +654,8 @@ class SnowflakeTableQueryBuilder implements TableQueryBuilderInterface
         }
 
         return sprintf(
-            'ALTER TABLE %s.%s MODIFY %s',
+            'ALTER %s %s.%s MODIFY %s',
+            $isIceberg ? 'ICEBERG TABLE' : 'TABLE',
             SnowflakeQuote::quoteSingleIdentifier($schemaName),
             SnowflakeQuote::quoteSingleIdentifier($tableName),
             implode(', ', $sqlParts),
@@ -603,8 +667,12 @@ class SnowflakeTableQueryBuilder implements TableQueryBuilderInterface
      *
      * @param array<array-key, string|null> $descriptions keyed by column name; null or '' unsets the comment
      */
-    public function getUpdateColumnCommentsQuery(string $schemaName, string $tableName, array $descriptions): string
-    {
+    public function getUpdateColumnCommentsQuery(
+        string $schemaName,
+        string $tableName,
+        array $descriptions,
+        bool $isIceberg = false,
+    ): string {
         if ($descriptions === []) {
             throw new QueryBuilderException(
                 'At least one column update is required.',
@@ -622,7 +690,8 @@ class SnowflakeTableQueryBuilder implements TableQueryBuilderInterface
         }
 
         return sprintf(
-            'ALTER TABLE %s.%s MODIFY %s',
+            'ALTER %s %s.%s MODIFY %s',
+            $isIceberg ? 'ICEBERG TABLE' : 'TABLE',
             SnowflakeQuote::quoteSingleIdentifier($schemaName),
             SnowflakeQuote::quoteSingleIdentifier($tableName),
             implode(', ', $sqlParts),

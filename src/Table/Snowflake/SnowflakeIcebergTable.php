@@ -135,27 +135,38 @@ final class SnowflakeIcebergTable
         $normalized = [];
         /** @var SnowflakeColumn $column */
         foreach ($columns->getIterator() as $column) {
-            /** @var Snowflake $columnDefinition */
-            $columnDefinition = $column->getColumnDefinition();
-            if (!in_array(strtoupper($columnDefinition->getType()), self::STRING_TYPES, true)) {
-                $normalized[] = $column;
-                continue;
-            }
-
-            $normalized[] = new SnowflakeColumn(
-                $column->getColumnName(),
-                new Snowflake(
-                    Snowflake::TYPE_VARCHAR,
-                    [
-                        'length' => null,
-                        'nullable' => $columnDefinition->isNullable(),
-                        'default' => $columnDefinition->getDefault(),
-                        'description' => $columnDefinition->getDescription(),
-                    ],
-                ),
-            );
+            $normalized[] = self::normalizeColumn($column);
         }
 
         return new ColumnCollection($normalized);
+    }
+
+    public static function normalizeColumn(SnowflakeColumn $column): SnowflakeColumn
+    {
+        /** @var Snowflake $columnDefinition */
+        $columnDefinition = $column->getColumnDefinition();
+        $normalizedDefinition = self::normalizeColumnDefinition($columnDefinition);
+        if ($normalizedDefinition === $columnDefinition) {
+            return $column;
+        }
+
+        return new SnowflakeColumn($column->getColumnName(), $normalizedDefinition);
+    }
+
+    public static function normalizeColumnDefinition(Snowflake $columnDefinition): Snowflake
+    {
+        if (!in_array(strtoupper($columnDefinition->getType()), self::STRING_TYPES, true)) {
+            return $columnDefinition;
+        }
+
+        return new Snowflake(
+            Snowflake::TYPE_VARCHAR,
+            [
+                'length' => null,
+                'nullable' => $columnDefinition->isNullable(),
+                'default' => $columnDefinition->getDefault(),
+                'description' => $columnDefinition->getDescription(),
+            ],
+        );
     }
 }

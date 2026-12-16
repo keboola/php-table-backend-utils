@@ -839,4 +839,76 @@ SQL,
             'p1/in.c-main/testTable',
         );
     }
+
+    public function testGetAddColumnCommandOnIcebergNormalizesStringAndUsesAlterIceberg(): void
+    {
+        $sql = $this->qb->getAddColumnCommand(
+            'in.c-main',
+            'orders',
+            new SnowflakeColumn('note', new Snowflake(Snowflake::TYPE_VARCHAR, [
+                'length' => '16777216',
+                'nullable' => false,
+                'default' => "''",
+            ])),
+            true,
+        );
+
+        self::assertSame(
+            'ALTER ICEBERG TABLE "in.c-main"."orders" ADD COLUMN "note" VARCHAR NOT NULL DEFAULT \'\'',
+            $sql,
+        );
+    }
+
+    public function testGetUpdateColumnFromDefinitionQueryOnIcebergNormalizesStringAndUsesAlterIceberg(): void
+    {
+        $sql = $this->qb->getUpdateColumnFromDefinitionQuery(
+            new Snowflake(Snowflake::TYPE_VARCHAR, ['length' => '16777216', 'nullable' => true]),
+            new Snowflake(Snowflake::TYPE_VARCHAR, ['length' => '255', 'nullable' => true]),
+            'in.c-main',
+            'orders',
+            'note',
+            true,
+        );
+
+        self::assertSame(
+            'ALTER ICEBERG TABLE "in.c-main"."orders" MODIFY COLUMN "note" SET DATA TYPE VARCHAR',
+            $sql,
+        );
+    }
+
+    public function testGetUpdateColumnsFromDefinitionsQueryOnIcebergUsesAlterIceberg(): void
+    {
+        $sql = $this->qb->getUpdateColumnsFromDefinitionsQuery(
+            'in.c-main',
+            'orders',
+            [
+                'note' => [
+                    'existing' => new Snowflake(Snowflake::TYPE_VARCHAR, ['length' => '16777216', 'nullable' => true]),
+                    'desired' => new Snowflake(Snowflake::TYPE_VARCHAR, ['length' => '255', 'nullable' => true]),
+                    'updateDataType' => true,
+                ],
+            ],
+            true,
+        );
+
+        self::assertSame(
+            'ALTER ICEBERG TABLE "in.c-main"."orders" MODIFY COLUMN "note" SET DATA TYPE VARCHAR',
+            $sql,
+        );
+    }
+
+    public function testGetAddColumnCommandOnIcebergRejectsUnsupportedColumnType(): void
+    {
+        $this->expectException(IcebergUnsupportedColumnTypeException::class);
+        $this->expectExceptionMessage(
+            'Column "payload" has type "VARIANT", which is not supported for Snowflake Iceberg tables.',
+        );
+
+        $this->qb->getAddColumnCommand(
+            'in.c-main',
+            'orders',
+            new SnowflakeColumn('payload', new Snowflake(Snowflake::TYPE_VARIANT)),
+            true,
+        );
+    }
 }
