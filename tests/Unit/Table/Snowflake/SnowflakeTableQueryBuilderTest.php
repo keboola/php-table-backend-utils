@@ -8,6 +8,7 @@ use Generator;
 use Keboola\Datatype\Definition\Snowflake;
 use Keboola\TableBackendUtils\Column\ColumnCollection;
 use Keboola\TableBackendUtils\Column\Snowflake\SnowflakeColumn;
+use Keboola\TableBackendUtils\IcebergUnsupportedColumnTypeException;
 use Keboola\TableBackendUtils\QueryBuilderException;
 use Keboola\TableBackendUtils\Table\Snowflake\SnowflakeTableDefinition;
 use Keboola\TableBackendUtils\Table\Snowflake\SnowflakeTableQueryBuilder;
@@ -526,5 +527,316 @@ SQL,
                 . ' underscores and dollar signs are allowed.',
         );
         $this->qb->getAddColumnCommand('testDb', 'testTab.', SnowflakeColumn::createGenericColumn('note'));
+    }
+
+    public function testNativeCreateTableCommandsAreByteIdentical(): void
+    {
+        $columns = new ColumnCollection([
+            new SnowflakeColumn('id', new Snowflake(Snowflake::TYPE_VARCHAR, ['nullable' => false])),
+            new SnowflakeColumn('name', new Snowflake(Snowflake::TYPE_VARCHAR)),
+        ]);
+        $definition = new SnowflakeTableDefinition(
+            'testDb',
+            'testTable',
+            false,
+            $columns,
+            ['id'],
+            description: 'Curated customer table',
+        );
+
+        self::assertSame(
+            <<<'SQL'
+CREATE TABLE "testDb"."testTable"
+(
+"id" VARCHAR NOT NULL,
+"name" VARCHAR,
+PRIMARY KEY ("id")
+);
+SQL,
+            $this->qb->getCreateTableCommand('testDb', 'testTable', $columns, ['id']),
+        );
+        self::assertSame(
+            <<<'SQL'
+CREATE TABLE "testDb"."testTable"
+(
+"id" VARCHAR NOT NULL,
+"name" VARCHAR,
+PRIMARY KEY ("id")
+)
+COMMENT = 'Curated customer table';
+SQL,
+            $this->qb->getCreateTableCommandFromDefinition($definition, true),
+        );
+        self::assertSame(
+            <<<'SQL'
+CREATE OR REPLACE TABLE "testDb"."testTable"
+(
+"id" VARCHAR NOT NULL,
+"name" VARCHAR,
+PRIMARY KEY ("id")
+)
+COMMENT = 'Curated customer table';
+SQL,
+            $this->qb->getCreateOrReplaceTableCommandFromDefinition($definition, true),
+        );
+    }
+
+    public function testGetCreateIcebergTableCommand(): void
+    {
+        $sql = $this->qb->getCreateIcebergTableCommand(
+            'testDb',
+            'testTable',
+            new ColumnCollection([
+                new SnowflakeColumn('id', new Snowflake(Snowflake::TYPE_VARCHAR, ['nullable' => false])),
+                new SnowflakeColumn('name', new Snowflake(Snowflake::TYPE_VARCHAR)),
+            ]),
+            'p123/in.c-main/testTable',
+            ['id'],
+        );
+
+        self::assertSame(
+            <<<'SQL'
+CREATE ICEBERG TABLE "testDb"."testTable"
+(
+"id" VARCHAR NOT NULL,
+"name" VARCHAR,
+PRIMARY KEY ("id")
+)
+BASE_LOCATION = 'p123/in.c-main/testTable';
+SQL,
+            $sql,
+        );
+    }
+
+    public function testGetCreateIcebergTableCommandFromDefinition(): void
+    {
+        $sql = $this->qb->getCreateIcebergTableCommandFromDefinition(
+            new SnowflakeTableDefinition(
+                'testDb',
+                'testTable',
+                false,
+                new ColumnCollection([
+                    new SnowflakeColumn('id', new Snowflake(Snowflake::TYPE_VARCHAR, ['nullable' => false])),
+                    new SnowflakeColumn('name', new Snowflake(Snowflake::TYPE_VARCHAR)),
+                ]),
+                ['id'],
+                description: 'Curated customer table',
+            ),
+            'p1/in.c-main/testTable',
+            true,
+        );
+
+        self::assertSame(
+            <<<'SQL'
+CREATE ICEBERG TABLE "testDb"."testTable"
+(
+"id" VARCHAR NOT NULL,
+"name" VARCHAR,
+PRIMARY KEY ("id")
+)
+BASE_LOCATION = 'p1/in.c-main/testTable'
+COMMENT = 'Curated customer table';
+SQL,
+            $sql,
+        );
+    }
+
+    public function testGetCreateOrReplaceIcebergTableCommandFromDefinition(): void
+    {
+        $sql = $this->qb->getCreateOrReplaceIcebergTableCommandFromDefinition(
+            new SnowflakeTableDefinition(
+                'testDb',
+                'testTable',
+                false,
+                new ColumnCollection([
+                    new SnowflakeColumn('id', new Snowflake(Snowflake::TYPE_VARCHAR, ['nullable' => false])),
+                    new SnowflakeColumn('name', new Snowflake(Snowflake::TYPE_VARCHAR)),
+                ]),
+                ['id'],
+            ),
+            'p1/in.c-main/testTable',
+            true,
+        );
+
+        self::assertSame(
+            <<<'SQL'
+CREATE OR REPLACE ICEBERG TABLE "testDb"."testTable"
+(
+"id" VARCHAR NOT NULL,
+"name" VARCHAR,
+PRIMARY KEY ("id")
+)
+BASE_LOCATION = 'p1/in.c-main/testTable';
+SQL,
+            $sql,
+        );
+    }
+
+    public function testGetCreateIcebergTableCommandQuotesBaseLocation(): void
+    {
+        $sql = $this->qb->getCreateIcebergTableCommand(
+            'testDb',
+            'testTable',
+            new ColumnCollection([
+                new SnowflakeColumn('id', new Snowflake(Snowflake::TYPE_VARCHAR, ['nullable' => false])),
+            ]),
+            "p1/in.c-main/o'rders",
+        );
+
+        self::assertSame(
+            <<<'SQL'
+CREATE ICEBERG TABLE "testDb"."testTable"
+(
+"id" VARCHAR NOT NULL
+)
+BASE_LOCATION = 'p1/in.c-main/o\'rders';
+SQL,
+            $sql,
+        );
+    }
+
+    #[DataProvider('provideMissingBaseLocation')]
+    public function testCreateIcebergTableCommandRequiresBaseLocation(string $baseLocation): void
+    {
+        $this->expectException(QueryBuilderException::class);
+        $this->expectExceptionMessage('Base location is required for an Iceberg table.');
+
+        $this->qb->getCreateIcebergTableCommand(
+            'testDb',
+            'testTable',
+            new ColumnCollection([
+                new SnowflakeColumn('id', new Snowflake(Snowflake::TYPE_VARCHAR)),
+            ]),
+            $baseLocation,
+        );
+    }
+
+    /**
+     * @return Generator<string, array{string}>
+     */
+    public static function provideMissingBaseLocation(): Generator
+    {
+        yield 'empty' => [''];
+        yield 'whitespace only' => ['   '];
+    }
+
+    public function testCreateIcebergTableFromDefinitionRejectsTemporaryDefinition(): void
+    {
+        $this->expectException(QueryBuilderException::class);
+        $this->expectExceptionMessage('Iceberg tables cannot be temporary.');
+
+        $this->qb->getCreateIcebergTableCommandFromDefinition(
+            new SnowflakeTableDefinition(
+                'testDb',
+                '__temp_testTable',
+                true,
+                new ColumnCollection([
+                    new SnowflakeColumn('id', new Snowflake(Snowflake::TYPE_VARCHAR)),
+                ]),
+                [],
+            ),
+            'p1/in.c-main/testTable',
+        );
+    }
+
+    #[DataProvider('provideSupportedIcebergColumnTypes')]
+    public function testCreateIcebergTableAcceptsSupportedColumnType(string $type): void
+    {
+        $sql = $this->qb->getCreateIcebergTableCommand(
+            'testDb',
+            'testTable',
+            new ColumnCollection([
+                new SnowflakeColumn('col', new Snowflake($type)),
+            ]),
+            'p1/in.c-main/testTable',
+        );
+
+        self::assertStringStartsWith('CREATE ICEBERG TABLE "testDb"."testTable"', $sql);
+    }
+
+    /**
+     * @return Generator<string, array{string}>
+     */
+    public static function provideSupportedIcebergColumnTypes(): Generator
+    {
+        $unsupported = [
+            Snowflake::TYPE_VARIANT,
+            Snowflake::TYPE_OBJECT,
+            Snowflake::TYPE_ARRAY,
+            Snowflake::TYPE_GEOGRAPHY,
+            Snowflake::TYPE_GEOMETRY,
+            Snowflake::TYPE_VECTOR,
+        ];
+        foreach (Snowflake::TYPES as $type) {
+            if (in_array($type, $unsupported, true)) {
+                continue;
+            }
+            yield $type => [$type];
+        }
+    }
+
+    #[DataProvider('provideUnsupportedIcebergColumnTypes')]
+    public function testCreateIcebergTableRejectsUnsupportedColumnType(string $type, string $expectedType): void
+    {
+        try {
+            $this->qb->getCreateIcebergTableCommand(
+                'testDb',
+                'testTable',
+                new ColumnCollection([
+                    new SnowflakeColumn('unsupported_column', new Snowflake(
+                        $type,
+                        $type === Snowflake::TYPE_VECTOR ? ['length' => 'INT,3'] : [],
+                    )),
+                ]),
+                'p1/in.c-main/testTable',
+            );
+            self::fail('Expected the unsupported column type to be rejected.');
+        } catch (IcebergUnsupportedColumnTypeException $e) {
+            self::assertSame('icebergUnsupportedColumnType', $e->getStringCode());
+            self::assertSame('unsupported_column', $e->getColumnName());
+            self::assertSame($expectedType, $e->getColumnType());
+            self::assertSame(
+                sprintf(
+                    'Column "unsupported_column" has type "%s", which is not supported for Snowflake Iceberg tables.',
+                    $expectedType,
+                ),
+                $e->getMessage(),
+            );
+        }
+    }
+
+    /**
+     * @return Generator<string, array{string, string}>
+     */
+    public static function provideUnsupportedIcebergColumnTypes(): Generator
+    {
+        yield 'VARIANT' => [Snowflake::TYPE_VARIANT, Snowflake::TYPE_VARIANT];
+        yield 'OBJECT' => [Snowflake::TYPE_OBJECT, Snowflake::TYPE_OBJECT];
+        yield 'ARRAY' => [Snowflake::TYPE_ARRAY, Snowflake::TYPE_ARRAY];
+        yield 'GEOGRAPHY' => [Snowflake::TYPE_GEOGRAPHY, Snowflake::TYPE_GEOGRAPHY];
+        yield 'GEOMETRY' => [Snowflake::TYPE_GEOMETRY, Snowflake::TYPE_GEOMETRY];
+        yield 'VECTOR' => [Snowflake::TYPE_VECTOR, Snowflake::TYPE_VECTOR];
+        yield 'lowercase variant' => ['variant', 'variant'];
+    }
+
+    public function testCreateOrReplaceIcebergTableFromDefinitionRejectsUnsupportedColumnType(): void
+    {
+        $this->expectException(IcebergUnsupportedColumnTypeException::class);
+        $this->expectExceptionMessage(
+            'Column "payload" has type "VARIANT", which is not supported for Snowflake Iceberg tables.',
+        );
+
+        $this->qb->getCreateOrReplaceIcebergTableCommandFromDefinition(
+            new SnowflakeTableDefinition(
+                'testDb',
+                'testTable',
+                false,
+                new ColumnCollection([
+                    new SnowflakeColumn('payload', new Snowflake(Snowflake::TYPE_VARIANT)),
+                ]),
+                [],
+            ),
+            'p1/in.c-main/testTable',
+        );
     }
 }

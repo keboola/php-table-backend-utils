@@ -8,6 +8,7 @@ use Keboola\Datatype\Definition\Snowflake;
 use Keboola\TableBackendUtils\Column\ColumnCollection;
 use Keboola\TableBackendUtils\Column\Snowflake\SnowflakeColumn;
 use Keboola\TableBackendUtils\Escaping\Snowflake\SnowflakeQuote;
+use Keboola\TableBackendUtils\IcebergUnsupportedColumnTypeException;
 use Keboola\TableBackendUtils\QueryBuilderException;
 use Keboola\TableBackendUtils\Table\TableDefinitionInterface;
 use Keboola\TableBackendUtils\Table\TableQueryBuilderInterface;
@@ -24,8 +25,26 @@ class SnowflakeTableQueryBuilder implements TableQueryBuilderInterface
     private const CANNOT_REDUCE_COMPLEX_LENGTH = 'cannotReduceComplexLength';
     private const INVALID_PKS_FOR_TABLE = 'invalidPKs';
     private const INVALID_TABLE_NAME = 'invalidTableName';
+    private const INVALID_BASE_LOCATION = 'invalidBaseLocation';
+    private const TEMPORARY_TABLE_NOT_SUPPORTED = 'temporaryTableNotSupported';
     private const EMPTY_COLUMNS_TO_UPDATE = 'emptyColumnsToUpdate';
     public const TEMP_TABLE_PREFIX = '__temp_';
+
+    /**
+     * Snowflake types that an Iceberg v2 table cannot hold. VARIANT, GEOGRAPHY and GEOMETRY are
+     * Iceberg v3 types, VECTOR is not supported by Iceberg at all, and semi-structured OBJECT and
+     * ARRAY cannot be mapped to Iceberg struct/list without explicit field types.
+     *
+     * https://docs.snowflake.com/en/user-guide/tables-iceberg-data-types
+     */
+    private const ICEBERG_UNSUPPORTED_COLUMN_TYPES = [
+        Snowflake::TYPE_VARIANT,
+        Snowflake::TYPE_OBJECT,
+        Snowflake::TYPE_ARRAY,
+        Snowflake::TYPE_GEOGRAPHY,
+        Snowflake::TYPE_GEOMETRY,
+        Snowflake::TYPE_VECTOR,
+    ];
 
     /** Snowflake hard limit for a column/table COMMENT (characters). */
     public const COLUMN_COMMENT_MAX_LENGTH = 16_384;
@@ -156,6 +175,31 @@ class SnowflakeTableQueryBuilder implements TableQueryBuilderInterface
     /**
      * @param string[] $primaryKeys
      */
+    public function getCreateIcebergTableCommand(
+        string $schemaName,
+        string $tableName,
+        ColumnCollection $columns,
+        string $baseLocation,
+        array $primaryKeys = [],
+        bool $validateTableName = true,
+    ): string {
+        $this->assertIcebergBaseLocation($baseLocation);
+        $this->assertIcebergColumnTypes($columns);
+
+        return $this->buildCreateTableCommand(
+            'CREATE ICEBERG TABLE',
+            $schemaName,
+            $tableName,
+            $columns,
+            $primaryKeys,
+            $validateTableName,
+            $baseLocation,
+        );
+    }
+
+    /**
+     * @param string[] $primaryKeys
+     */
     private function buildCreateTableCommand(
         string $createKeyword,
         string $schemaName,
@@ -163,6 +207,7 @@ class SnowflakeTableQueryBuilder implements TableQueryBuilderInterface
         ColumnCollection $columns,
         array $primaryKeys,
         bool $validateTableName,
+        ?string $baseLocation = null,
     ): string {
         if ($validateTableName) {
             $this->assertTableName($tableName);
@@ -224,17 +269,21 @@ class SnowflakeTableQueryBuilder implements TableQueryBuilderInterface
         }
 
         $columnsSql = implode(",\n", $columnsSqlDefinitions);
+        $tableOptionsSql = $baseLocation === null
+            ? ''
+            : sprintf("\nBASE_LOCATION = %s", SnowflakeQuote::quote($baseLocation));
 
         // brackets on single rows because in order to have much more beautiful query at the end
         return sprintf(
             '%s %s.%s
 (
 %s
-);',
+)%s;',
             $createKeyword,
             SnowflakeQuote::quoteSingleIdentifier($schemaName),
             SnowflakeQuote::quoteSingleIdentifier($tableName),
             $columnsSql,
+            $tableOptionsSql,
         );
     }
 
@@ -268,6 +317,98 @@ class SnowflakeTableQueryBuilder implements TableQueryBuilderInterface
                 $validateTableName,
             ),
         );
+    }
+
+    /**
+     * @param SnowflakeTableDefinition $definition
+     */
+    public function getCreateIcebergTableCommandFromDefinition(
+        TableDefinitionInterface $definition,
+        string $baseLocation,
+        bool $definePrimaryKeys = self::CREATE_TABLE_WITHOUT_PRIMARY_KEYS,
+        bool $validateTableName = true,
+    ): string {
+        /** @phpstan-ignore instanceof.alwaysTrue, function.alreadyNarrowedType */
+        assert($definition instanceof SnowflakeTableDefinition);
+        if ($definition->isTemporary()) {
+            throw new QueryBuilderException(
+                'Iceberg tables cannot be temporary.',
+                self::TEMPORARY_TABLE_NOT_SUPPORTED,
+            );
+        }
+
+        return $this->appendDescription(
+            $definition,
+            $this->getCreateIcebergTableCommand(
+                $definition->getSchemaName(),
+                $definition->getTableName(),
+                $definition->getColumnsDefinitions(),
+                $baseLocation,
+                $definePrimaryKeys === self::CREATE_TABLE_WITH_PRIMARY_KEYS
+                    ? $definition->getPrimaryKeysNames()
+                    : [],
+                $validateTableName,
+            ),
+        );
+    }
+
+    /**
+     * Same as {@see getCreateIcebergTableCommandFromDefinition()}, but replaces an existing table atomically.
+     * Temporary definitions are rejected: a temporary table has no persistent counterpart to replace.
+     */
+    public function getCreateOrReplaceIcebergTableCommandFromDefinition(
+        SnowflakeTableDefinition $definition,
+        string $baseLocation,
+        bool $definePrimaryKeys = self::CREATE_TABLE_WITHOUT_PRIMARY_KEYS,
+        bool $validateTableName = true,
+    ): string {
+        if ($definition->isTemporary()) {
+            throw new QueryBuilderException(
+                'Iceberg tables cannot be temporary.',
+                self::TEMPORARY_TABLE_NOT_SUPPORTED,
+            );
+        }
+
+        $this->assertIcebergBaseLocation($baseLocation);
+        $this->assertIcebergColumnTypes($definition->getColumnsDefinitions());
+
+        return $this->appendDescription(
+            $definition,
+            $this->buildCreateTableCommand(
+                'CREATE OR REPLACE ICEBERG TABLE',
+                $definition->getSchemaName(),
+                $definition->getTableName(),
+                $definition->getColumnsDefinitions(),
+                $definePrimaryKeys === self::CREATE_TABLE_WITH_PRIMARY_KEYS
+                    ? $definition->getPrimaryKeysNames()
+                    : [],
+                $validateTableName,
+                $baseLocation,
+            ),
+        );
+    }
+
+    private function assertIcebergBaseLocation(string $baseLocation): void
+    {
+        if (trim($baseLocation) === '') {
+            throw new QueryBuilderException(
+                'Base location is required for an Iceberg table.',
+                self::INVALID_BASE_LOCATION,
+            );
+        }
+    }
+
+    private function assertIcebergColumnTypes(ColumnCollection $columns): void
+    {
+        /** @var SnowflakeColumn $column */
+        foreach ($columns->getIterator() as $column) {
+            /** @var Snowflake $columnDefinition */
+            $columnDefinition = $column->getColumnDefinition();
+            $type = $columnDefinition->getType();
+            if (in_array(strtoupper($type), self::ICEBERG_UNSUPPORTED_COLUMN_TYPES, true)) {
+                throw new IcebergUnsupportedColumnTypeException($column->getColumnName(), $type);
+            }
+        }
     }
 
     /**
