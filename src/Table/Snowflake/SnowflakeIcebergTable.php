@@ -1,0 +1,115 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Keboola\TableBackendUtils\Table\Snowflake;
+
+use InvalidArgumentException;
+use Keboola\Datatype\Definition\Snowflake;
+use Keboola\TableBackendUtils\Column\ColumnCollection;
+use Keboola\TableBackendUtils\Column\Snowflake\SnowflakeColumn;
+
+/**
+ * Shared rules for Snowflake-managed Iceberg tables created in Storage buckets (contract K3).
+ */
+final class SnowflakeIcebergTable
+{
+    /**
+     * Snowflake types that represent a string. Iceberg has a single unbounded string type and
+     * Snowflake accepts only VARCHAR(134217728) or an unlength VARCHAR/STRING in CREATE ICEBERG TABLE
+     * (not the native default VARCHAR(16777216) or shorter typed lengths).
+     *
+     * https://docs.snowflake.com/en/user-guide/tables-iceberg-data-types
+     */
+    private const STRING_TYPES = [
+        Snowflake::TYPE_VARCHAR,
+        Snowflake::TYPE_CHAR,
+        Snowflake::TYPE_CHARACTER,
+        Snowflake::TYPE_CHAR_VARYING,
+        Snowflake::TYPE_CHARACTER_VARYING,
+        Snowflake::TYPE_NCHAR_VARYING,
+        Snowflake::TYPE_NCHAR,
+        Snowflake::TYPE_NVARCHAR,
+        Snowflake::TYPE_NVARCHAR2,
+        Snowflake::TYPE_STRING,
+        Snowflake::TYPE_TEXT,
+    ];
+
+    /**
+     * BASE_LOCATION for a bucket table: p<projectId>/<schema>/<table> (K3).
+     */
+    public static function baseLocation(string $projectId, string $schemaName, string $tableName): string
+    {
+        if ($projectId === '' || $schemaName === '' || $tableName === '') {
+            throw new InvalidArgumentException(
+                'Project id, schema name and table name are required for the Iceberg BASE_LOCATION.',
+            );
+        }
+
+        return sprintf('p%s/%s/%s', $projectId, $schemaName, $tableName);
+    }
+
+    /**
+     * The driver receives only project credentials and the project database name. Project databases
+     * are named <prefix>_<projectId>, so the trailing numeric segment is the project id.
+     */
+    public static function projectIdFromDatabaseName(string $databaseName): string
+    {
+        if (preg_match('/(?:^|_)(\d+)$/', $databaseName, $matches) !== 1) {
+            throw new InvalidArgumentException(sprintf(
+                'Cannot determine the project id from Snowflake database name "%s" for the Iceberg BASE_LOCATION.',
+                $databaseName,
+            ));
+        }
+
+        return $matches[1];
+    }
+
+    /**
+     * Normalizes Snowflake string lengths/types for Iceberg. Iceberg stores one unbounded string type,
+     * so every string column is rendered as unlength VARCHAR (Snowflake maps it to VARCHAR(134217728)).
+     * Non-string columns are kept unchanged, including unsupported types rejected by the query builder.
+     */
+    public static function normalizeDefinition(SnowflakeTableDefinition $definition): SnowflakeTableDefinition
+    {
+        return new SnowflakeTableDefinition(
+            $definition->getSchemaName(),
+            $definition->getTableName(),
+            $definition->isTemporary(),
+            self::normalizeColumns($definition->getColumnsDefinitions()),
+            $definition->getPrimaryKeysNames(),
+            $definition->getTableType(),
+            $definition->getDescription(),
+            $definition->areDescriptionsLoaded(),
+        );
+    }
+
+    public static function normalizeColumns(ColumnCollection $columns): ColumnCollection
+    {
+        $normalized = [];
+        /** @var SnowflakeColumn $column */
+        foreach ($columns->getIterator() as $column) {
+            /** @var Snowflake $columnDefinition */
+            $columnDefinition = $column->getColumnDefinition();
+            if (!in_array(strtoupper($columnDefinition->getType()), self::STRING_TYPES, true)) {
+                $normalized[] = $column;
+                continue;
+            }
+
+            $normalized[] = new SnowflakeColumn(
+                $column->getColumnName(),
+                new Snowflake(
+                    Snowflake::TYPE_VARCHAR,
+                    [
+                        'length' => null,
+                        'nullable' => $columnDefinition->isNullable(),
+                        'default' => $columnDefinition->getDefault(),
+                        'description' => $columnDefinition->getDescription(),
+                    ],
+                ),
+            );
+        }
+
+        return new ColumnCollection($normalized);
+    }
+}
