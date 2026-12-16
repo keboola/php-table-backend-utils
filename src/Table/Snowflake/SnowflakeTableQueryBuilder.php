@@ -87,13 +87,18 @@ class SnowflakeTableQueryBuilder implements TableQueryBuilderInterface
         );
     }
 
-    public function getRenameTableCommand(string $schemaName, string $sourceTableName, string $newTableName): string
-    {
+    public function getRenameTableCommand(
+        string $schemaName,
+        string $sourceTableName,
+        string $newTableName,
+        bool $isIceberg = false,
+    ): string {
         $this->assertTableName($newTableName);
 
         $quotedDbName = SnowflakeQuote::quoteSingleIdentifier($schemaName);
         return sprintf(
-            'ALTER TABLE %s.%s RENAME TO %s.%s',
+            'ALTER %s %s.%s RENAME TO %s.%s',
+            $isIceberg ? 'ICEBERG TABLE' : 'TABLE',
             $quotedDbName,
             SnowflakeQuote::quoteSingleIdentifier($sourceTableName),
             $quotedDbName,
@@ -101,14 +106,19 @@ class SnowflakeTableQueryBuilder implements TableQueryBuilderInterface
         );
     }
 
-    public function getSwapTableCommand(string $schemaName, string $tableA, string $tableB): string
-    {
+    public function getSwapTableCommand(
+        string $schemaName,
+        string $tableA,
+        string $tableB,
+        bool $isIceberg = false,
+    ): string {
         $this->assertTableName($tableA);
         $this->assertTableName($tableB);
 
         $quotedDbName = SnowflakeQuote::quoteSingleIdentifier($schemaName);
         return sprintf(
-            'ALTER TABLE %s.%s SWAP WITH %s.%s',
+            'ALTER %s %s.%s SWAP WITH %s.%s',
+            $isIceberg ? 'ICEBERG TABLE' : 'TABLE',
             $quotedDbName,
             SnowflakeQuote::quoteSingleIdentifier($tableA),
             $quotedDbName,

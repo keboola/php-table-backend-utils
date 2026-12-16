@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace Keboola\TableBackendUtils\Table\Snowflake;
 
+use Doctrine\DBAL\Connection;
 use InvalidArgumentException;
 use Keboola\Datatype\Definition\Snowflake;
 use Keboola\TableBackendUtils\Column\ColumnCollection;
 use Keboola\TableBackendUtils\Column\Snowflake\SnowflakeColumn;
+use Keboola\TableBackendUtils\Escaping\Snowflake\SnowflakeQuote;
+use Throwable;
 
 /**
  * Shared rules for Snowflake-managed Iceberg tables created in Storage buckets (contract K3).
@@ -34,6 +37,49 @@ final class SnowflakeIcebergTable
         Snowflake::TYPE_STRING,
         Snowflake::TYPE_TEXT,
     ];
+
+    /**
+     * Reads whether a live table is a Snowflake-managed Iceberg table. SHOW TABLES is used instead of
+     * INFORMATION_SCHEMA because its metadata is visible immediately after DDL/UNDROP in the same
+     * session and across sessions, while INFORMATION_SCHEMA can briefly lag. A failed lookup reads as
+     * a regular table so the caller's own statement reports the missing object or lack of privilege.
+     */
+    public static function isTableIceberg(
+        Connection $connection,
+        ?string $databaseName,
+        string $schemaName,
+        string $tableName,
+    ): bool {
+        $quotedSchema = $databaseName === null
+            ? SnowflakeQuote::quoteSingleIdentifier($schemaName)
+            : sprintf(
+                '%s.%s',
+                SnowflakeQuote::quoteSingleIdentifier($databaseName),
+                SnowflakeQuote::quoteSingleIdentifier($schemaName),
+            );
+
+        try {
+            $rows = $connection->fetchAllAssociative(sprintf(
+                'SHOW TABLES LIKE %s IN SCHEMA %s',
+                SnowflakeQuote::quote($tableName),
+                $quotedSchema,
+            ));
+        } catch (Throwable) {
+            return false;
+        }
+
+        // LIKE matches case-insensitively and treats '_' and '%' as wildcards, so the exact name is matched here
+        foreach ($rows as $row) {
+            if (($row['name'] ?? null) !== $tableName) {
+                continue;
+            }
+            $flag = $row['is_iceberg'] ?? false;
+
+            return $flag === true || (is_string($flag) && str_starts_with(strtoupper($flag), 'Y'));
+        }
+
+        return false;
+    }
 
     /**
      * BASE_LOCATION for a bucket table: p<projectId>/<schema>/<table> (K3).
